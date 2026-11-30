@@ -1,0 +1,157 @@
+# Kmila - server deployment. Only pulls images: no source code, no build.
+#
+#   cp .env.example .env      # fill it in
+#   docker compose pull
+#   docker compose up -d
+#
+# Self-contained: this folder is all the server needs (see README.md).
+
+name: kmila
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+x-backend: &backend
+  image: ${BACKEND_IMAGE:-fabiocordobadev/personal:backend-django-kmila-v2.2}
+  restart: always
+  env_file: .env
+  environment: &backend-env
+    DATABASE_HOST: db
+    DATABASE_PORT: "5432"
+    DATABASE_NAME: ${POSTGRES_DB:-kmila}
+    DATABASE_USER: ${POSTGRES_USER:-kmila}
+    DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}
+    CELERY_BROKER_URL: redis://redis:6379/0
+    CELERY_RESULT_BACKEND: redis://redis:6379/1
+    USE_CELERY: "True"
+    RUN_MIGRATIONS: "false"
+  volumes:
+    - media:/code/media
+  networks: [kmila]
+  <<: *logging
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: always
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-kmila}
+      POSTGRES_USER: ${POSTGRES_USER:-kmila}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}
+      TZ: America/Bogota
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backups:/backups
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [kmila]
+    <<: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: always
+    command: ["redis-server", "--save", "60", "1", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [kmila]
+    <<: *logging
+
+  backend:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      # Only this service migrates and runs collectstatic on startup.
+      RUN_MIGRATIONS: "true"
+    command:
+      - gunicorn
+      - kmila.wsgi:application
+      - --bind=0.0.0.0:8000
+      - --workers=${GUNICORN_WORKERS:-3}
+      - --timeout=60
+      - --access-logfile=-
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), 3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "kmila", "worker", "-l", "info", "-Q", "celery,default", "--concurrency=${CELERY_CONCURRENCY:-2}"]
+    depends_on:
+      backend: { condition: service_healthy }
+
+  beat:
+    <<: *backend
+    command: ["celery", "-A", "kmila", "beat", "-l", "info", "--schedule=/tmp/celerybeat-schedule"]
+    depends_on:
+      backend: { condition: service_healthy }
+
+  frontend:
+    image: ${FRONTEND_IMAGE:-fabiocordobadev/personal:kmila-app-v2.2}
+    restart: always
+    environment:
+      API_BASE_URL: ${API_BASE_URL:-}
+      WEBHOOK_URL: ${WEBHOOK_URL:-}
+    networks: [kmila]
+    <<: *logging
+
+  proxy:
+    image: nginx:1.27-alpine
+    restart: always
+    ports:
+      - "${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8080}:80"
+    volumes:
+      - ./proxy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - media:/srv/media:ro
+    depends_on:
+      backend: { condition: service_healthy }
+      frontend: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks: [kmila]
+    <<: *logging
+
+  # Optional Celery dashboard: docker compose --profile monitoring up -d
+  flower:
+    <<: *backend
+    profiles: [monitoring]
+    command:
+      - celery
+      - -A
+      - kmila
+      - flower
+      - --address=0.0.0.0
+      - --port=5555
+      - --basic-auth=${FLOWER_USER:-admin}:${FLOWER_PASSWORD:-}
+    ports:
+      - "127.0.0.1:${FLOWER_HOST_PORT:-5555}:5555"
+    depends_on:
+      redis: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  redisdata:
+  media:
+
+networks:
+  kmila:

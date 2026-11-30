@@ -68,28 +68,20 @@ docker compose down                        # parar (los datos se conservan)
 docker compose down -v                     # parar y BORRAR la base local
 ```
 
-### Migraciones en local
+### Migraciones
 
-El repo del backend todavía no tiene migraciones. Con `AUTO_MAKEMIGRATIONS=true`, el backend las genera al arrancar dentro de `kmila-backend/apps/*/migrations/`.
-**No las subas al repo todavía** (lee la sección siguiente).
+Las migraciones están versionadas en `kmila-backend` e incluyen el historial real de producción (`loan` 0001-0004, `payment` 0001-0008, `users` y `wallet` 0001-0002).
+El `backend` las aplica al arrancar. Si cambias un modelo, genera la migración y súbela al repo:
+
+```powershell
+docker compose exec backend python manage.py makemigrations
+```
+
+Deja siempre `AUTO_MAKEMIGRATIONS=false`. Solo existe para casos excepcionales.
 
 ---
 
 ## Producción
-
-### ⚠️ Antes del primer despliegue: migraciones
-
-La base de producción ya tiene un historial de migraciones que se generó dentro del contenedor viejo.
-Si se generan migraciones nuevas, Django creerá que ya están aplicadas (`0001_initial`) y **no creará las columnas nuevas** (`last_interest_accrual`, `observation`).
-
-1. Copia las migraciones reales del contenedor actual al repo:
-   ```bash
-   for app in users wallet loan payment; do
-     docker cp backend-django-kmila:/code/apps/$app/migrations/. kmila-backend/apps/$app/migrations/
-   done
-   ```
-2. En tu máquina, con esas migraciones copiadas, ejecuta `python manage.py makemigrations`. Eso genera solo la migración de los campos nuevos.
-3. Haz commit de **todas** las migraciones en `kmila-backend` y despliega con `AUTO_MAKEMIGRATIONS=false`.
 
 ### Primer despliegue en el servidor
 
