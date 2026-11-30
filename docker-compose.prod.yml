@@ -1,0 +1,39 @@
+# Production override. Selected from .env with:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
+#
+# Nothing but the proxy is published. TLS is terminated in front of it
+# (host nginx / Caddy / Cloudflare) pointing at HTTP_BIND:HTTP_PORT.
+# See README.md for the two deploy modes (build on the server or pull images).
+
+x-prod: &prod
+  restart: always
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+services:
+  db:
+    <<: *prod
+
+  redis:
+    <<: *prod
+
+  backend:
+    <<: *prod
+
+  worker:
+    <<: *prod
+
+  beat:
+    <<: *prod
+
+  frontend:
+    <<: *prod
+
+  proxy:
+    <<: *prod
+
+  flower:
+    <<: *prod

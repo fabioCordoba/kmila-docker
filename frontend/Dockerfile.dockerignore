@@ -1,0 +1,6 @@
+.git
+.angular
+node_modules
+dist
+docker-prod
+.vscode

@@ -1,0 +1,60 @@
+# Local development override (DEBUG, hot reload, ports open on localhost).
+# Selected from .env with:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.local.yml
+#
+# App:        http://localhost:8080        (proxy: Angular + /api + /admin)
+# Django:     http://localhost:8000        (direct, runserver)
+# PostgreSQL: localhost:5433
+
+x-backend-code: &backend-code
+  volumes:
+    - ../kmila-backend:/code
+    - media:/code/media
+
+services:
+  db:
+    ports:
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"
+
+  redis:
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
+
+  backend:
+    <<: *backend-code
+    # Django autoreload: code changes apply without rebuilding the image.
+    command: ["python", "manage.py", "runserver", "0.0.0.0:8000"]
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-8000}:8000"
+
+  worker:
+    <<: *backend-code
+
+  beat:
+    <<: *backend-code
+
+  flower:
+    <<: *backend-code
+
+  frontend:
+    # ng serve with live reload instead of the nginx production build.
+    image: node:20-alpine
+    build: !reset null
+    working_dir: /app
+    command:
+      - sh
+      - -c
+      - >-
+        ([ -d node_modules/@angular/core ] || npm ci --no-audit --no-fund) &&
+        npx ng serve --host 0.0.0.0 --port 80 --poll 2000 --disable-host-check
+    volumes:
+      - ../kmila-app:/app
+      # Linux node_modules stay inside Docker, separate from the Windows ones.
+      # Installed once with `npm ci` (lockfiles untouched). After changing
+      # package.json: docker compose run --rm frontend npm ci
+      - frontend_node_modules:/app/node_modules
+      # Same-origin API (through the proxy) instead of the production backend.
+      - ./frontend/env.local.js:/app/src/assets/env.js:ro
+
+volumes:
+  frontend_node_modules:

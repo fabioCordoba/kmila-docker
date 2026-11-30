@@ -1,0 +1,14 @@
+.git
+.gitignore
+**/__pycache__
+**/*.pyc
+.env
+**/.env
+venv
+.venv
+env
+media
+static
+docker_prod
+*.sqlite3
+celerybeat-schedule*
