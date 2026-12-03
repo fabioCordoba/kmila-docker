@@ -8,6 +8,7 @@ deploy/
 ├── .env.example         # copiar a .env y rellenar
 ├── proxy/default.conf.template  # nginx de entrada: / → Angular, /api /admin /docs /static → Django
 └── scripts/
+    ├── migrate-from-v2.sh     # migración automática desde el despliegue v2
     ├── backup.sh              # dump de la base en ./backups
     └── export-migrations.sh   # diagnóstico: exporta las migraciones de un contenedor
 ```
@@ -83,24 +84,36 @@ Si prefieres mantener `https://backend.camilacorrea.me`, ponlo en `API_BASE_URL`
 - **Flower** no arranca sin `FLOWER_PASSWORD`.
 - `proxy/nginx.conf` ya no se usa: lo sustituye `proxy/default.conf.template`. Puedes borrarlo.
 
-## Migrar desde el despliegue actual
+## Migrar desde el despliegue actual (v2)
 
-La imagen `backend-django-kmila-v2.3` trae el historial de migraciones de producción. Al arrancar sobre tus datos solo aplica `loan.0004` (columnas `last_interest_accrual` y `observation`), `payment.0009` y `users.0003` (nombres aleatorios para los archivos nuevos, sin tocar los existentes).
+El script `scripts/migrate-from-v2.sh` hace toda la migración. Con el `.env` ya relleno:
 
-1. Haz un dump de la base vieja. Si es un contenedor, usa `docker exec <contenedor-postgres> pg_dump -U <usuario> -Fc <base> > backups/old.dump`. Si es una base externa, usa `pg_dump -h <host> -U <usuario> -Fc <base> > backups/old.dump`.
-2. Restaura el dump en la base nueva **antes** de arrancar el backend, y después arranca todo:
-   ```bash
-   docker compose up -d db
-   docker compose exec db pg_restore -U kmila -d kmila --no-owner --clean --if-exists /backups/old.dump
-   docker compose up -d
-   docker compose logs backend | grep Applying     # loan.0004, payment.0009, users.0003
-   ```
-3. Copia los archivos subidos (media) del contenedor viejo:
-   ```bash
-   docker cp backend-django-kmila:/code/media/. /tmp/kmila-media/
-   docker compose cp /tmp/kmila-media/. backend:/code/media/
-   ```
-4. Cambia el nginx del host para que apunte al nuevo proxy. Cuando todo funcione, para el despliegue viejo.
+```bash
+cd /opt/kmila
+bash scripts/migrate-from-v2.sh --check   # solo comprueba, no cambia nada
+bash scripts/migrate-from-v2.sh           # migra (pide confirmación)
+```
+
+Qué hace:
+
+1. **Comprueba todo antes de parar nada**: `.env`, el puerto, la base vieja (la detecta sola), la versión de Postgres, que la base nueva esté vacía y que no vaya a pisar otro proyecto compose.
+2. Descarga las imágenes mientras la v2 sigue funcionando.
+3. Para el backend, el worker y el beat de la v2 (su base sigue encendida y **no se modifica**). Si las dos versiones corrieran a la vez, los intereses se cobrarían dos veces.
+4. Hace un dump de la base vieja en `backups/` y lo restaura en la nueva. Compara el número de usuarios, préstamos, pagos y movimientos de caja.
+5. Arranca la v2.3, que aplica solo `loan.0004`, `payment.0009` y `users.0003`.
+6. Copia los comprobantes y fotos (también quedan en `backups/media-*`).
+
+**Si algo falla** después de parar la v2, el script para la app nueva y vuelve a arrancar la v2 automáticamente.
+
+Al terminar te muestra el cambio para el nginx del host (paso manual) y cómo volver a la v2.
+
+Si no detecta bien el despliegue viejo, indícalo:
+
+```bash
+OLD_DB_CONTAINER=kmila-postgres-db OLD_DB_USER=db_user OLD_DB_NAME=kmila-backend-db OLD_APP_CONTAINERS="backend-django-kmila celery-worker celery-beat" bash scripts/migrate-from-v2.sh --check
+```
+
+Si dice que el proyecto `kmila` ya existe (el despliegue viejo usa ese nombre), usa otro: `COMPOSE_PROJECT_NAME=kmila23 bash scripts/migrate-from-v2.sh`, y añade `COMPOSE_PROJECT_NAME=kmila23` al `.env` para los siguientes comandos.
 
 ## Actualizar a una versión nueva
 
