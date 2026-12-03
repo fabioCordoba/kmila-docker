@@ -14,14 +14,14 @@ kmila-platform/
     ├── .env.prod.example         # variables para producción
     ├── backend/   Dockerfile, entrypoint.sh
     ├── frontend/  Dockerfile, nginx.conf, 40-env-js.sh, env.local.js
-    └── proxy/     nginx.conf
+    └── proxy/     default.conf.template (nginx de entrada, cabeceras de seguridad, rate limit)
 ```
 
 ## Servicios
 
 | Servicio   | Qué es                                   | Local                       | Producción                    |
 |------------|------------------------------------------|-----------------------------|-------------------------------|
-| `proxy`    | nginx de entrada: `/` → Angular, `/api`, `/admin`, `/docs`, `/static` → Django, `/media` → volumen | http://localhost:8080 | `HTTP_BIND:HTTP_PORT` (detrás de tu TLS) |
+| `proxy`    | nginx de entrada: `/` → Angular, `/api`, `/admin`, `/docs`, `/static` → Django | http://localhost:8080 | `HTTP_BIND:HTTP_PORT` (detrás de tu TLS) |
 | `frontend` | Angular                                  | `ng serve` con live reload  | build de producción en nginx  |
 | `backend`  | Django                                   | `runserver` (autoreload), también en http://localhost:8000 | gunicorn |
 | `worker`   | Celery worker                            | ✔                           | ✔                             |
@@ -31,6 +31,7 @@ kmila-platform/
 | `flower`   | Panel de Celery (opcional, `--profile monitoring`) | localhost:5555    | 127.0.0.1:5555                |
 
 El frontend y la API comparten dominio a través del proxy, así que no hace falta CORS.
+Los archivos subidos (comprobantes, fotos) **no** se publican en `/media`: la API devuelve URLs firmadas `/api/media/<token>/` que caducan (`MEDIA_URL_MAX_AGE`, 1 h por defecto).
 El `backend` aplica las migraciones y ejecuta `collectstatic` al arrancar. El `worker` y el `beat` esperan a que termine.
 
 El `.env` elige el entorno mediante `COMPOSE_FILE`, así que en ambos casos el comando es el mismo: `docker compose up -d --build`.
@@ -108,7 +109,8 @@ docker compose up -d
 ### TLS y dominios
 
 El `proxy` escucha en `127.0.0.1:8080`. Delante debe haber un nginx o Caddy en el host que termine HTTPS.
-Ese proxy tiene que enviar `X-Forwarded-Proto https`; Django lo necesita para las cookies seguras y el admin.
+Ese proxy tiene que enviar `X-Forwarded-Proto https` y `X-Forwarded-For`, y en `.env` debe estar `BEHIND_TLS_PROXY=true`.
+Sin eso, Django no marca la sesión como segura, no se envía HSTS y el rate limit ve a todos los clientes con la misma IP.
 
 Ejemplo con nginx en el host:
 
@@ -119,7 +121,7 @@ server {
   location / {
     proxy_pass http://127.0.0.1:8080;
     proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
     client_max_body_size 20m;
   }
@@ -127,7 +129,7 @@ server {
 ```
 
 - `API_BASE_URL=` (vacío): el frontend llama a `/api` en su propio dominio. Es la opción recomendada.
-- `API_BASE_URL=https://backend.camilacorrea.me`: mantiene el dominio separado de la API. Ese dominio también debe apuntar a este proxy, y el dominio del frontend tiene que estar en `CORS_ALLOWED_ORIGINS`.
+- `API_BASE_URL=https://backend.camilacorrea.me`: mantiene el dominio separado de la API. Ese dominio también debe apuntar a este proxy, el dominio del frontend tiene que estar en `CORS_ALLOWED_ORIGINS` y el de la API en `CSP_EXTRA_SRC`. La cookie de sesión (`SameSite=Strict`) funciona porque ambos son subdominios del mismo sitio.
 
 La URL de la API se lee **al arrancar el contenedor** (`assets/env.js`), así que puedes cambiarla sin recompilar Angular.
 
@@ -169,3 +171,16 @@ Todas están documentadas en `.env.local.example` y `.env.prod.example`. Las imp
 | `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, `CORS_ALLOWED_ORIGINS` | Dominios reales |
 | `API_BASE_URL` | Vacío = mismo dominio |
 | `SENDGRID_API_KEY`, `SENDGRID_FROM_EMAIL` | Correo |
+| `BEHIND_TLS_PROXY` | `true` si hay un nginx/Caddy con TLS delante (producción) |
+
+### Seguridad
+
+| Variable | Por defecto | Para qué |
+|----------|-------------|----------|
+| `SECURE_HSTS_SECONDS`, `HSTS_MAX_AGE` | 31536000 en prod | HSTS en la API y en la app (solo se envía por HTTPS) |
+| `CSP_EXTRA_SRC` | `https://n8n.fabiocordoba.me` | Orígenes extra a los que la app puede llamar (Content-Security-Policy) |
+| `ALLOW_PUBLIC_REGISTRATION` | `False` | Registro abierto. Los clientes los crea un administrador |
+| `JWT_ACCESS_MINUTES`, `JWT_REFRESH_DAYS` | 15 / 1 | Duración del token de acceso (en memoria) y de la cookie de sesión |
+| `REFRESH_COOKIE_SAMESITE` | `Strict` | Cookie httpOnly `kmila_refresh`, solo en `/api/auth/` |
+| `THROTTLE_LOGIN`, `THROTTLE_ANON`, `THROTTLE_USER`… | 5/min, 60/min, 600/min | Límite de intentos (Django + `limit_req` en el proxy) |
+| `FLOWER_PASSWORD` | vacío | Obligatoria: Flower no arranca sin ella |

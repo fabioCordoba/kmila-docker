@@ -16,7 +16,7 @@ x-logging: &logging
       max-file: "5"
 
 x-backend: &backend
-  image: ${BACKEND_IMAGE:-fabiocordobadev/personal:backend-django-kmila-v2.2}
+  image: ${BACKEND_IMAGE:-fabiocordobadev/personal:backend-django-kmila-v2.3}
   restart: always
   env_file: .env
   environment: &backend-env
@@ -28,6 +28,10 @@ x-backend: &backend
     CELERY_BROKER_URL: redis://redis:6379/0
     CELERY_RESULT_BACKEND: redis://redis:6379/1
     USE_CELERY: "True"
+    # Shared cache for login/API throttling across gunicorn workers.
+    CACHE_URL: redis://redis:6379/2
+    # Our proxy sends exactly one X-Forwarded-For entry (the real client).
+    NUM_PROXIES: "1"
     RUN_MIGRATIONS: "false"
   volumes:
     - media:/code/media
@@ -104,7 +108,7 @@ services:
       backend: { condition: service_healthy }
 
   frontend:
-    image: ${FRONTEND_IMAGE:-fabiocordobadev/personal:kmila-app-v2.2}
+    image: ${FRONTEND_IMAGE:-fabiocordobadev/personal:kmila-app-v2.3}
     restart: always
     environment:
       API_BASE_URL: ${API_BASE_URL:-}
@@ -117,9 +121,14 @@ services:
     restart: always
     ports:
       - "${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8080}:80"
+    environment:
+      # true when a TLS proxy (host nginx, Caddy...) sits in front of this one.
+      BEHIND_TLS_PROXY: ${BEHIND_TLS_PROXY:-false}
+      HSTS_MAX_AGE: ${HSTS_MAX_AGE:-31536000}
+      # Extra origins the SPA may call (space separated); images may come from any https.
+      CSP_EXTRA_SRC: ${CSP_EXTRA_SRC:-https://n8n.fabiocordoba.me}
     volumes:
-      - ./proxy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
-      - media:/srv/media:ro
+      - ./proxy/default.conf.template:/etc/nginx/templates/default.conf.template:ro
     depends_on:
       backend: { condition: service_healthy }
       frontend: { condition: service_started }
@@ -135,14 +144,14 @@ services:
   flower:
     <<: *backend
     profiles: [monitoring]
+    # Refuses to start without a password (FLOWER_USER / FLOWER_PASSWORD in .env).
     command:
-      - celery
-      - -A
-      - kmila
-      - flower
-      - --address=0.0.0.0
-      - --port=5555
-      - --basic-auth=${FLOWER_USER:-admin}:${FLOWER_PASSWORD:-}
+      - sh
+      - -c
+      - >-
+        [ -n "$$FLOWER_PASSWORD" ] || { echo "Define FLOWER_PASSWORD en .env" >&2; exit 1; };
+        exec celery -A kmila flower --address=0.0.0.0 --port=5555
+        --basic-auth="$${FLOWER_USER:-admin}:$$FLOWER_PASSWORD"
     ports:
       - "127.0.0.1:${FLOWER_HOST_PORT:-5555}:5555"
     depends_on:

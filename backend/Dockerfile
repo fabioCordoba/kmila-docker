@@ -11,7 +11,7 @@ WORKDIR /code
 
 # Dependencies first so Docker caches them between code changes.
 COPY requirements.txt .
-RUN pip install -r requirements.txt gunicorn==23.0.0
+RUN pip install -r requirements.txt
 
 COPY . .
 
